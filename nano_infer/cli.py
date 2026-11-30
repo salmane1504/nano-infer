@@ -11,6 +11,7 @@ from pathlib import Path
 import torch
 
 from nano_infer.engine import Engine
+from nano_infer.profiler import MemoryProfiler
 from nano_infer.sampler import Sampler
 from nano_infer.tokenizer import Tokenizer
 from nano_infer.weights import load_pretrained
@@ -30,6 +31,13 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--top-p", type=float, help="1 disables nucleus filtering")
     common.add_argument("--seed", type=int, help="make sampling reproducible")
     common.add_argument("--prefill-chunk-size", type=int, default=512)
+    common.add_argument(
+        "--memory-report",
+        nargs="?",
+        const="-",
+        metavar="PATH",
+        help="profile memory use and print a report to stderr at exit, or write it to PATH (JSON if it ends in .json)",
+    )
 
     parser = argparse.ArgumentParser(prog="nano-infer", description="Run Llama/Qwen2 models locally.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -167,10 +175,14 @@ def run_chat(args: argparse.Namespace, engine: Engine, sampler: Sampler, generat
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    profiler: MemoryProfiler | None = None
     try:
         engine, model_dir, device = load_engine(args)
         sampler = make_sampler(args, model_dir)
         generator = make_generator(args, device)
+        if args.memory_report is not None:
+            profiler = MemoryProfiler(engine)
+            profiler.start()
         if args.command == "complete":
             run_complete(args, engine, sampler, generator)
         else:
@@ -180,6 +192,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (ValueError, OSError, RuntimeError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
+    finally:
+        # Also report after a failure such as running out of memory.
+        if profiler is not None:
+            profiler.stop()
+            try:
+                profiler.report().write(args.memory_report)
+            except OSError as error:
+                print(f"error: could not write memory report: {error}", file=sys.stderr)
     return 0
 
 

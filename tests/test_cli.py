@@ -50,6 +50,19 @@ def test_chat_one_shot_and_complete(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 @needs_model
+def test_memory_report_is_written_as_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = tmp_path / "memory.json"
+    argv = ["complete", str(MODEL_DIR), "Hello, my name is", "--device", "cpu", "--max-new-tokens", "8"]
+    assert cli.main([*argv, "--temperature", "0", "--dtype", "float32", "--memory-report", str(path)]) == 0
+    assert capsys.readouterr().out.startswith("Hello, my name is")
+    report = json.loads(path.read_text())
+    assert report["model_dtype"] == "float32"
+    assert report["tokens"]["generated"] == 8
+    assert report["kv_cache"]["peak_used_tokens"] == report["tokens"]["prompt"] + 7
+    assert report["peak_bytes"] > report["components"]["weights"]["peak"]
+
+
+@needs_model
 def test_chat_session_history_reset_and_trimming(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     lines = iter(["", "Say hello.", "/reset", "/exit"])
     monkeypatch.setattr("builtins.input", lambda _prompt: next(lines))

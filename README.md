@@ -62,6 +62,7 @@ Options (both commands):
 | `--top-p` | from `generation_config.json` | `1` disables |
 | `--seed` | none | Makes sampling reproducible |
 | `--prefill-chunk-size` | `512` | Prompt tokens processed per forward pass |
+| `--memory-report [PATH]` | off | Print a memory report at exit, or write it to `PATH` (see below) |
 
 If the model directory's `generation_config.json` enables sampling, its
 temperature, top-k and top-p are the defaults; otherwise decoding is greedy.
@@ -102,6 +103,48 @@ For already-tokenized prompts, `Engine.generate_tokens` yields generated token
 IDs. Each request gets a fresh KV cache, and long prompts are prefilled in
 chunks (adjustable with `prefill_chunk_size`). Prompts must be nonempty and the
 requested prompt plus continuation must fit the model's context length.
+
+## Memory profiling
+
+Add `--memory-report` to any command to print a memory report to stderr when it
+exits (for chat, it covers the whole session). Pass a path to write it to a file
+instead, as JSON if the path ends in `.json`:
+
+```bash
+uv run python -m nano_infer complete model_files/qwen2.5_0.5B-instruct "Hello" --dtype float32 --memory-report
+uv run python -m nano_infer chat model_files/qwen2.5_0.5B-instruct -m "Hi" --memory-report memory.json
+```
+
+The report lists the precision, the number of requests, prompt and generated
+tokens, and the prefill and decode forward passes. It also shows the peak
+tracked memory and the phase where it happened (prefill, decode or sampling),
+plus the peak KV cache (allocated and filled). For each part it gives the dtypes
+seen, the size at the overall peak, its own peak, and the total bytes allocated
+over the run:
+
+| Part | What it covers |
+| --- | --- |
+| Model weights | Parameters and buffers (tied weights counted once) |
+| KV cache | The preallocated key/value buffers |
+| Activations | Outputs of model sub-modules (projections, norms, blocks) |
+| Temporary tensors | Other intermediates in the forward pass (RoPE, casts, masks, residual sums) |
+| Logits | The model output and the engine's copy of the last position |
+| Sampling | Sampler workspace and token-id tensors |
+
+Every tensor storage created during generation is tracked until it is freed,
+the same way on CPU, MPS and CUDA. Workspaces inside fused kernels (such as
+attention) and allocator overhead are not visible at this level. The
+device-reported line covers them: allocator peaks on CUDA and MPS, and the
+process peak RSS (including model loading) on CPU. Profiling adds per-operation
+Python overhead, so do not use it for speed measurements. From Python:
+
+```python
+from nano_infer.profiler import MemoryProfiler
+
+with MemoryProfiler(engine) as profiler:
+    engine.generate(prompt, max_new_tokens=64)
+print(profiler.report().format())  # or .to_dict()
+```
 
 ## Shortcuts
 
